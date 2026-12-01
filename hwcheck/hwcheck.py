@@ -35,6 +35,8 @@ import subprocess
 import threading
 import datetime
 import argparse
+import termios
+from contextlib import contextmanager
 
 # --- i18n --------------------------------------------------------------------
 # The kit runs straight off a USB stick as root, so make sure this directory is
@@ -196,6 +198,24 @@ def pause(msg="Press Enter to continue"):
         input(c(f"  {msg}...", C_DIM))
     except (EOFError, KeyboardInterrupt):
         print()
+
+
+@contextmanager
+def capture_terminal():
+    """Keep keystrokes from pausing output or reaching later prompts."""
+    if not sys.stdin.isatty():
+        yield
+        return
+    fd = sys.stdin.fileno()
+    settings = termios.tcgetattr(fd)
+    capture = settings.copy()
+    capture[0] &= ~termios.IXON
+    capture[3] &= ~termios.ECHO
+    termios.tcsetattr(fd, termios.TCSANOW, capture)
+    try:
+        yield
+    finally:
+        termios.tcsetattr(fd, termios.TCSAFLUSH, settings)
 
 
 def human_bytes(n):
@@ -637,8 +657,12 @@ def sec_cpu():
 
     rc, out = run(["dmesg", "--level=err,warn"], timeout=20)
     if rc == 0:
+        firmware = [line for line in out.splitlines()
+                    if "ACPI: thermal:" in line and "[Firmware Bug]: No valid trip points!" in line]
+        if firmware:
+            add("CPU", tr("cpu.acpi_thermal_firmware"), "INFO", "\n".join(firmware[:6]))
         mce = [l for l in out.splitlines()
-               if re.search(r"mce|machine check|therm|thermal throttl", l, re.I)]
+               if l not in firmware and re.search(r"mce|machine check|therm", l, re.I)]
         if mce:
             add("CPU", tr("cpu.kernel_hardware_errors"), "WARN",
                 "\n".join(mce[:6]))
@@ -714,13 +738,15 @@ def sec_memory():
             tr("memory.skipped_auto_mode_needs"))
     elif has("memtester"):
         mb = int(min(2048, max(256, total * 1024 * 0.25)))
-        note(tr("memory.free_memory", v0=read_file('/proc/meminfo').splitlines()[0] if read_file('/proc/meminfo') else ''))
         if ask(tr("memory.run_memtester_pass_mb", v0=mb)):
             rc, out = run(["memtester", str(mb), "1"], timeout=600)
             tail = "\n".join(out.splitlines()[-6:])
             if rc == 0 and "ok" in out.lower():
                 add("RAM", tr("memory.memory_integrity_memtester"), "PASS",
                     tr("memory.mb_pattern_test_completed", v0=mb))
+            elif rc == 124:
+                add("RAM", tr("memory.memory_integrity_memtester"), "WARN",
+                    tr("memory.memtester_timed_out"))
             else:
                 add("RAM", tr("memory.memory_integrity_memtester"), "FAIL",
                     tr("memory.errors_detected_ram_faulty", v0=tail))
@@ -739,32 +765,33 @@ def sec_memory():
 # ============================================================================
 
 def list_disks():
-    """Physical disks only - skip pseudo and virtual block devices."""
-    rc, out = run(["lsblk", "-d", "-n", "-o", "NAME,TYPE,SIZE,TRAN,MODEL"])
-    skip = ("loop", "sr", "zram", "fd", "ram", "dm-", "md", "nbd", "rbd")
-    disks = []
-    for line in out.splitlines():
-        parts = line.split()
-        if len(parts) >= 3 and parts[1] == "disk"                 and not parts[0].startswith(skip):
-            disks.append({
-                "name": parts[0], "size": parts[2],
-                "tran": parts[3] if len(parts) > 3 else "",
-                "model": " ".join(parts[4:]) if len(parts) > 4 else "",
-            })
-    return disks
+    """List physical disks, preserving an unknown transport or model."""
+    rc, out = run(["lsblk", "--json", "--nodeps", "--output", "NAME,TYPE,SIZE,TRAN,MODEL"])
+    if rc != 0:
+        return None
+    try:
+        disks = json.loads(out)["blockdevices"]
+    except (ValueError, KeyError):
+        return None
+    virtual = ("loop", "sr", "zram", "fd", "ram", "dm-", "md", "nbd", "rbd")
+    return [disk for disk in disks if disk["type"] == "disk" and not disk["name"].startswith(virtual)]
 
 
 def sec_storage():
     title(tr("storage.storage_reason_used_laptops"))
 
-    disks = list_disks()
+    detected = list_disks()
+    if detected is None:
+        add("Storage", tr("storage.disks_detected"), "WARN", tr("storage.disk_enumeration_failed"))
+        return
+    disks = [disk for disk in detected if disk["tran"] != "usb"]
     if not disks:
-        add("Storage", tr("storage.disks_detected"), "FAIL", tr("storage.internal_disk_found"))
+        add("Storage", tr("storage.disks_detected"), "SKIP", tr("storage.no_internal_storage"))
         return
 
     for d in disks:
         dev = f"/dev/{d['name']}"
-        info(tr("storage.disk_line", v0=c(dev, C_B), v1=d['size'], v2=d['tran'], v3=d['model']))
+        info(tr("storage.disk_line", v0=c(dev, C_B), v1=d['size'], v2=d['tran'] or "?", v3=d['model'] or "?"))
 
     rc, out = run(["smartctl", "--version"])
     if rc != 0 or "not found" in out:
@@ -1201,7 +1228,7 @@ def sec_audio():
     title(tr("audio.audio_speakers_microphone_headphone"))
 
     rc, out = run(["aplay", "-l"], timeout=20)
-    cards = re.findall(r"card (\d+): (\S+) \[([^\]]+)\]", out)
+    cards = list(dict.fromkeys(re.findall(r"card (\d+): (\S+) \[([^\]]+)\]", out)))
     for num, cid, desc in cards:
         info(tr("audio.card", v0=num, v1=cid, v2=desc))
     if not cards:
@@ -1226,24 +1253,23 @@ def sec_audio():
         return
 
     print()
+    tone = ["speaker-test", "-t", "sine", "-f", "440", "-l", "1", "-c", "2"]
     if has("speaker-test") and ask(tr("audio.play_test_tone_through"), "y"):
         note(tr("audio.listen_clean_tone_both"))
-        rc, out = run(["speaker-test", "-t", "sine", "-f", "440", "-l", "1", "-c", "2",
-                       "-p", "2"], timeout=90, stdin_null=False)
-        res = []
-        if ask(tr("audio.hear_tone_left_speaker")):
-            res.append(tr("audio.l_ok"))
+        rc, out = run(tone, timeout=90)
+        if rc != 0:
+            add("Audio", tr("audio.speaker_output_test"), "WARN",
+                tr("audio.playback_unverified", v0=out.strip()))
         else:
-            res.append(tr("audio.l_fail"))
-        if ask(tr("audio.hear_tone_right_speaker")):
-            res.append(tr("audio.r_ok"))
-        else:
-            res.append(tr("audio.r_fail"))
-        if ask(tr("audio.crackling_buzzing_distortion")):
-            res.append(tr("audio.distortion"))
-        bad = [r for r in res if "FAIL" in r or r == "distortion"]
-        add("Audio", tr("audio.speaker_output_test"), "FAIL" if bad else "PASS",
-            ", ".join(res) + (" - blown speaker or bad amp" if bad else ""))
+            left = ask(tr("audio.hear_tone_left_speaker"))
+            right = ask(tr("audio.hear_tone_right_speaker"))
+            distortion = ask(tr("audio.crackling_buzzing_distortion"))
+            res = [tr("audio.l_ok") if left else tr("audio.l_fail"),
+                   tr("audio.r_ok") if right else tr("audio.r_fail")]
+            if distortion:
+                res.append(tr("audio.distortion"))
+            add("Audio", tr("audio.speaker_output_test"), "PASS" if left and right and not distortion else "WARN",
+                ", ".join(res))
     else:
         add("Audio", tr("audio.speaker_output_test"), "SKIP", tr("audio.run"))
 
@@ -1271,7 +1297,7 @@ def sec_audio():
         rc, out = run(["arecord", "-d", "5", "-f", "S16_LE", "-r", "44100",
                        "-c", "1", wav], timeout=40)
         if rc != 0 or not os.path.exists(wav) or os.path.getsize(wav) < 1000:
-            add("Audio", tr("audio.microphone"), "FAIL",
+            add("Audio", tr("audio.microphone"), "WARN",
                 tr("audio.recording_failed_check_mic", v0=first_line(out)))
         else:
             note(tr("audio.playing_back_what_was"))
@@ -1284,19 +1310,21 @@ def sec_audio():
                     add("Audio", tr("audio.microphone"), "WARN",
                         tr("audio.signal_present_but_unrecognisable"))
                 else:
-                    add("Audio", tr("audio.microphone"), "FAIL", tr("audio.silent_recording_dead_mic"))
+                    add("Audio", tr("audio.microphone"), "WARN", tr("audio.silent_recording_dead_mic"))
     else:
         add("Audio", tr("audio.microphone"), "SKIP", tr("audio.run"))
 
     # Headphone jack detection (hardware jack sense)
     print()
-    note(tr("audio.plug_pair_headphones_now"))
+    if not has("speaker-test") or not ask(tr("audio.test_headphones")):
+        add("Audio", tr("audio.headphone_jack"), "SKIP", tr("audio.run"))
+        return
     pause(tr("audio.plug_headphones_then_press"))
-    rc, out = run(["bash", "-c",
-                   "cat /proc/asound/card*/codec* 2>/dev/null | grep -iE "
-                   "'Pin-ctls|jack' | head -20; amixer -c0 contents 2>/dev/null | "
-                   "grep -i -A2 'Headphone' | head -20"], timeout=20)
-    if ask(tr("audio.headphones_produce_sound_nothing")):
+    rc, out = run(tone, timeout=90)
+    if rc != 0:
+        add("Audio", tr("audio.headphone_jack"), "WARN",
+            tr("audio.playback_unverified", v0=out.strip()))
+    elif ask(tr("audio.headphones_produce_sound_nothing")):
         add("Audio", tr("audio.headphone_jack"), "PASS", tr("audio.audio_routed_jack"))
     else:
         add("Audio", tr("audio.headphone_jack"), "WARN",
@@ -1394,46 +1422,47 @@ def sec_keyboard():
     esc_count = 0
 
     try:
-        while time.time() - start < limit:
-            got = False
-            for fd, base, name in fds:
-                try:
-                    data = os.read(fd, EV_SIZE * 64)
-                except BlockingIOError:
-                    continue
-                except OSError:
-                    continue
-                if not data:
-                    continue
-                for off in range(0, len(data) - EV_SIZE + 1, EV_SIZE):
-                    _, _, etype, code, value = struct.unpack(
-                        EV_FMT, data[off:off + EV_SIZE])
-                    got = True
-                    if etype == EV_KEY and value == 1:
-                        last_activity = time.time()
-                        if code in KEYMAP:
-                            k = KEYMAP[code]
-                            if k not in pressed:
-                                pressed[k] = name
-                                print(c(f"  + {k:<10}", C_GRN) +
-                                      c(f" ({name})", C_DIM))
+        with capture_terminal():
+            while time.time() - start < limit:
+                got = False
+                for fd, base, name in fds:
+                    try:
+                        data = os.read(fd, EV_SIZE * 64)
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        continue
+                    if not data:
+                        continue
+                    for off in range(0, len(data) - EV_SIZE + 1, EV_SIZE):
+                        _, _, etype, code, value = struct.unpack(
+                            EV_FMT, data[off:off + EV_SIZE])
+                        got = True
+                        if etype == EV_KEY and value == 1:
+                            last_activity = time.time()
+                            if code in KEYMAP:
+                                k = KEYMAP[code]
                                 if k == "ESC":
                                     esc_count += 1
-                        elif code in MOUSEBTN:
-                            k = MOUSEBTN[code]
-                            if k not in pressed:
-                                pressed[k] = name
-                                touches["clicks"] += 1
-                                print(c(f"  + {k:<10}", C_CYA) +
-                                      c(f" ({name})", C_DIM))
-                    elif etype in (EV_REL, EV_ABS):
-                        touches["moves"] += 1
-            if esc_count >= 3:
-                break
-            if time.time() - last_activity > 90:
-                note(tr("keyboard.s_inactivity_finishing_key"))
-                break
-            time.sleep(0.05)
+                                if k not in pressed:
+                                    pressed[k] = name
+                                    print(c(f"  + {k:<10}", C_GRN) +
+                                          c(f" ({name})", C_DIM))
+                            elif code in MOUSEBTN:
+                                k = MOUSEBTN[code]
+                                if k not in pressed:
+                                    pressed[k] = name
+                                    touches["clicks"] += 1
+                                    print(c(f"  + {k:<10}", C_CYA) +
+                                          c(f" ({name})", C_DIM))
+                        elif etype in (EV_REL, EV_ABS):
+                            touches["moves"] += 1
+                if esc_count >= 3:
+                    break
+                if time.time() - last_activity > 90:
+                    note(tr("keyboard.s_inactivity_finishing_key"))
+                    break
+                time.sleep(0.05)
     except KeyboardInterrupt:
         pass
     finally:
@@ -1524,26 +1553,31 @@ def sec_pointer():
     print()
     note(tr("pointer.follow_these_steps_touchpad"))
     steps = [
-        "Move the cursor to all FOUR corners of the screen - does it reach without lifting twice?",
-        "Drag your finger slowly along the very top edge - smooth, or does it jump?",
-        "Draw slow spirals in the centre - is tracking smooth and free of dead zones?",
+        "Can you move the cursor to all four corners of the screen? Lift your finger as needed.",
+        "Does the pointer move smoothly when you drag along the top edge of the touchpad?",
+        "Can you draw slow spirals in the centre without jumps or dead zones?",
         "Press the touchpad down at the bottom-left (left click) - does it click?",
         "Press at the bottom-right (right click) - does it click?",
+    ]
+    for s in steps:
+        if not ask(s + " [Y/n]", "y"):
+            add("Pointer", tr("pointer.touchpad_gesture_area"), "WARN", tr("pointer.failed_unsure", v0=s))
+    if not any(r["section"] == "Pointer" and r["status"] == "WARN" for r in RESULTS):
+        add("Pointer", tr("pointer.touchpad_full_area_test"), "PASS", tr("pointer.all_area_button_gesture"))
+
+    gestures = [
         "Do a two-finger scroll up and down in a text window - does it scroll?",
         "Do a two-finger tap - does it right-click?",
         "Pinch with two fingers - does it zoom (browser)?",
         "Three-finger swipe up - does it show window overview?",
-        "If there is a TrackPoint: push it in all 8 directions and check the three buttons.",
     ]
-    for s in steps:
-        if ask(s + " OK? [Y/n]", "y"):
-            pass
-        else:
-            add("Pointer", tr("pointer.touchpad_gesture_area"), "WARN",
-                tr("pointer.failed_unsure", v0=s))
-    if not any(r["section"] == "Pointer" and r["status"] == "WARN" for r in RESULTS):
-        add("Pointer", tr("pointer.touchpad_full_area_test"), "PASS",
-            tr("pointer.all_area_button_gesture"))
+    if ask(tr("pointer.test_configured_gestures")):
+        for s in gestures:
+            if not ask(s + " [y/N]"):
+                add("Pointer", tr("pointer.touchpad_gesture_area"), "INFO", tr("pointer.gesture_unverified", v0=s))
+    if any("trackpoint" in name.lower() for _, name, _ in pointers):
+        if not ask(tr("pointer.trackpoint_works"), "y"):
+            add("Pointer", tr("pointer.pointing_devices"), "WARN", tr("pointer.trackpoint_unverified"))
 
 
 # ============================================================================
@@ -1610,7 +1644,10 @@ def sec_camera():
         for l in out.splitlines()[:10]:
             if l.strip():
                 info(l.strip())
-        rc, out = run(["v4l2-ctl", "-d", vids[0], "--list-formats-ext"], timeout=25)
+        for device in vids:
+            rc, out = run(["v4l2-ctl", "-d", device, "--list-formats-ext"], timeout=25)
+            if rc == 0 and re.search(r"\[\d+\]: '(MJPG|YUYV)'", out):
+                break
         formats = re.findall(r"\[\d+\]: '(\w+)'", out)
         resos = re.findall(r"Size: Discrete (\d+x\d+)", out)
         if formats:
@@ -1618,38 +1655,47 @@ def sec_camera():
                 tr("camera.max", v0=', '.join(sorted(set(formats))), v1=max(resos, key=lambda r: int(r.split('x')[0])) if resos else '?'))
         # Try an actual capture
         note(tr("camera.capturing_frame"))
-        prev_w, prev_h = 640, 480
-        m = re.search(r"Size: Discrete (\d+)x(\d+)", out)
-        if m:
-            prev_w, prev_h = int(m.group(1)), int(m.group(2))
         raw = os.path.join(SCRATCH, "cam.raw")
-        cmd = ["v4l2-ctl", "-d", vids[0],
-               f"--set-fmt-video=width={prev_w},height={prev_h},pixelformat=YUYV",
-               "--stream-mmap", "--stream-count=1"]
-        try:
-            with open(raw, "wb") as fh:
-                p = subprocess.run(cmd, stdout=fh, stderr=subprocess.DEVNULL,
-                                   timeout=25)
-            data = open(raw, "rb").read()
-        except Exception as e:                               # noqa: BLE001
-            data = b""
-        if len(data) >= prev_w * prev_h * 2 // 2:
-            png = yuyv_to_png(data, prev_w, prev_h, os.path.join(SCRATCH, "camera.png"))
-            ARTIFACTS.append(png)
+        image, capture_error = None, ""
+        for pixel_format in ("MJPG", "YUYV"):
+            if pixel_format not in formats:
+                continue
+            blocks = re.split(r"(?=\[\d+\]: ')", out)
+            block = next(b for b in blocks if re.match(rf"\[\d+\]: '{pixel_format}'", b))
+            sizes = re.findall(r"Size: Discrete (\d+)x(\d+)", block)
+            prev_w, prev_h = map(int, next((s for s in sizes if s == ("640", "480")),
+                                           sizes[0] if sizes else ("640", "480")))
+            cmd = ["v4l2-ctl", "-d", device,
+                   f"--set-fmt-video=width={prev_w},height={prev_h},pixelformat={pixel_format}",
+                   "--stream-mmap", "--stream-count=1", f"--stream-to={raw}"]
+            rc, capture_error = run(cmd, timeout=25)
+            if rc != 0 or not os.path.isfile(raw):
+                continue
+            with open(raw, "rb") as fh:
+                data = fh.read()
+            if pixel_format == "MJPG" and data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9"):
+                image = os.path.join(SCRATCH, "camera.jpg")
+                os.replace(raw, image)
+                break
+            if pixel_format == "YUYV" and len(data) == prev_w * prev_h * 2:
+                image = yuyv_to_png(data, prev_w, prev_h, os.path.join(SCRATCH, "camera.png"))
+                break
+        if image:
+            ARTIFACTS.append(image)
             add("Camera", tr("camera.frame_capture"), "PASS",
                 tr("camera.captured_kb_x_image", v0=len(data) // 1024, v1=prev_w, v2=prev_h))
             if not AUTO and has("xdg-open"):
                 if ask(tr("camera.look_captured_image_screen"), "y"):
-                    run(["xdg-open", png], timeout=60)
+                    run(["xdg-open", image], timeout=60)
             if not AUTO:
                 if ask(tr("camera.was_image_clear_black")):
                     add("Camera", tr("camera.image_quality"), "PASS", tr("camera.visible_clear_image"))
                 else:
-                    add("Camera", tr("camera.image_quality"), "FAIL",
+                    add("Camera", tr("camera.image_quality"), "WARN",
                         tr("camera.black_garbled_image_lens"))
         else:
             add("Camera", tr("camera.frame_capture"), "WARN",
-                tr("camera.could_stream_frame_bundled"))
+                "\n".join(filter(None, (tr("camera.could_stream_frame_bundled"), capture_error.strip()))))
     else:
         add("Camera", tr("camera.webcam_tooling"), "SKIP", tr("camera.v4l_utils_installed"))
 
@@ -1785,33 +1831,55 @@ def sec_usb():
     print()
     if ask(tr("usb.watch_usb_events_while"), "y"):
         note(tr("usb.plug_device_into_each"))
-        proc = None
+        adds = removals = 0
         try:
-            proc = subprocess.Popen(["udevadm", "monitor", "--udev"],
-                                    stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL,
-                                    universal_newlines=True)
-        except Exception:                                    # noqa: BLE001
+            proc = subprocess.Popen(
+                ["stdbuf", "-oL", "udevadm", "monitor", "--udev", "--subsystem-match=usb/usb_device"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            )
+        except OSError:
             proc = None
-        events = []
-        if proc:
+        if proc is not None:
             import select
-            t0 = time.time()
-            while time.time() - t0 < 60:
-                r, _, _ = select.select([proc.stdout], [], [], 0.5)
-                if r:
-                    line = proc.stdout.readline()
-                    if line:
-                        events.append(line.strip())
-                        if "add" in line:
-                            print(c(tr("usb.connected", v0=line.strip()[:100]), C_GRN))
-                        elif "remove" in line:
-                            print(c(tr("usb.removed", v0=line.strip()[:100]), C_YEL))
-            proc.terminate()
-        removals = [e for e in events if " remove " in e]
-        adds = [e for e in events if " add " in e]
-        add("USB", tr("usb.port_plug_unplug_events"), "PASS",
-            tr("usb.connect_disconnect_events_captured", v0=len(adds), v1=len(removals)))
+            end = time.monotonic() + 60
+            pending = b""
+            try:
+                with capture_terminal():
+                    while time.monotonic() < end:
+                        readable, _, _ = select.select([proc.stdout], [], [], 0.5)
+                        if not readable:
+                            continue
+                        chunk = os.read(proc.stdout.fileno(), 4096)
+                        if not chunk:
+                            break
+                        *lines, pending = (pending + chunk).split(b"\n")
+                        for data in lines:
+                            line = data.decode(errors="replace").strip()
+                            match = re.match(r"^UDEV\s*\[.*?\]\s+(add|remove)\s", line)
+                            if not match:
+                                continue
+                            if match[1] == "add":
+                                adds += 1
+                                print(c(tr("usb.connected", v0=line[:100]), C_GRN), flush=True)
+                            else:
+                                removals += 1
+                                print(c(tr("usb.removed", v0=line[:100]), C_YEL), flush=True)
+            except KeyboardInterrupt:
+                pass
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                proc.stdout.close()
+        if adds and removals:
+            add("USB", tr("usb.port_plug_unplug_events"), "PASS",
+                tr("usb.connect_disconnect_events_captured", v0=adds, v1=removals))
+        else:
+            add("USB", tr("usb.port_plug_unplug_events"), "WARN",
+                tr("usb.plug_cycle_unverified", v0=adds, v1=removals))
         # Look for ports that drop when untouched (bad connector / power)
         rc, dout = run(["dmesg", "--level=err,warn"], timeout=20)
         usb_err = [l for l in dout.splitlines()
@@ -1896,19 +1964,18 @@ def sec_sensors():
     print()
     note(tr("sensors.now_look_machine_itself"))
     checks = [
-        "Is the chassis straight? Lay it on a table - does it rock or does the lid warp?",
-        "Any cracks near the hinges? Open and close the lid fully 5 times - any creak/snap?",
-        "Any screws missing on the bottom cover (sign of a previous repair)?",
-        "Any sticky residue, cigarette smell, or liquid marks on the keyboard?",
-        "Are the rubber feet all present and not hardened?",
-        "Does the lid stay in position when half-open (hinge stiffness)?",
-        "Any deep scratches on the screen bezel or body?",
-        "Does the bottom cover sit flush (battery bulge = swollen battery)?",
-        "Is the battery swollen? (check for a bulge - swollen Li-ion is a fire risk)",
+        "Does the chassis sit flat and the lid look straight?",
+        "Are the hinges free of cracks and do they move without snapping or creaking?",
+        "Are all bottom-cover screws present?",
+        "Is the keyboard free of sticky residue, smoke smell, and liquid marks?",
+        "Are the rubber feet present and pliable?",
+        "Does the lid stay in position when half-open?",
+        "Are the screen bezel and body free of deep scratches?",
+        "Does the bottom cover sit flush?",
     ]
     if not AUTO:
         for q in checks:
-            if not ask(q + " OK? [Y/n]", "y"):
+            if not ask(q + " [Y/n]", "y"):
                 add("Chassis", tr("sensors.physical_inspection"), "WARN", tr("sensors.issue", v0=q))
     if not any(r["section"] == "Chassis" for r in RESULTS):
         add("Chassis", tr("sensors.physical_inspection"), "PASS",
@@ -2026,7 +2093,7 @@ def render_txt():
     lines.append(tr("report.serial", v0=dmi("product_serial") or tr("report_html.na")))
     lines.append(tr("report.bios", v0=dmi("bios_version"), v1=dmi("bios_date")))
     lines.append(tr("report.cpu", v0=cpu_model()))
-    lines.append(tr("report.ram_gib", v0=f"{mem_total_gb():.2f} GiB"))
+    lines.append(tr("report.ram_gib", v0=f"{mem_total_gb():.2f}"))
     lines.append(tr("report.tested", v0=ts))
     lines.append(tr("report.kernel", v0=platform.release()))
     lines.append("")
@@ -2058,7 +2125,6 @@ def render_txt():
     lines.append("=" * 78)
     if fails:
         lines.append(tr("report.hard_failures_found_these"))
-        lines.append(tr("report.fix_by_reinstalling_software"))
         for f in fails:
             lines.append(tr("report.fail_bullet",
                            v0=sec_label(f["section"]), v1=f["name"]))

@@ -247,7 +247,7 @@ export DISPLAY="${DISPLAY:-:0}"
 OUTROOT="$KIT_ROOT"
 [ -w "$OUTROOT" ] || OUTROOT="$(dirname "$SCRIPT")"
 
-python3 "$SCRIPT" "${ARGS[@]+"${ARGS[@]}"}" 2>&1 | tee "$OUTROOT/hwcheck-session.log"
+python3 -u "$SCRIPT" "${ARGS[@]+"${ARGS[@]}"}" 2>&1 | tee "$OUTROOT/hwcheck-session.log"
 rc=${PIPESTATUS[0]}
 
 echo
