@@ -176,6 +176,7 @@ def add(sec_id, name, code, detail="", warn_if=None):
 def ask(prompt, default="n"):
     """Y/N prompt. Returns bool. Always yes in AUTO mode.
 
+    Set default=None to return None for an unanswered or unrecognized reply.
     Accepts the Latin forms the prompts advertise (y/n) plus the French (o/n)
     and Arabic (نعم / ي / لا / ن) equivalents, so a user who answers in their
     own script is not silently treated as saying no.
@@ -186,11 +187,14 @@ def ask(prompt, default="n"):
         a = input(c(f"  ? {prompt} ", C_YEL)).strip().lower()
     except (EOFError, KeyboardInterrupt):
         print()
-        return False
-    if not a:
+        return None if default is None else False
+    if not a and default is not None:
         a = default.strip().lower()
-    return a in ("y", "yes", "o", "oui", "yeah", "ok", "1",
-                 "نعم", "ي", "ج", "أجل")
+    if a in ("y", "yes", "o", "oui", "yeah", "ok", "1", "نعم", "ي", "ج", "أجل"):
+        return True
+    if default is None and a not in ("n", "no", "non", "لا", "ن"):
+        return None
+    return False
 
 
 def pause(msg="Press Enter to continue"):
@@ -2092,11 +2096,17 @@ def sec_extras():
     if not AUTO:
         print()
         note(tr("extras.test_these_by_hand"))
-        if ask(tr("extras.there_dead_silent_keys"), "y"):
+        keycaps_ok = ask(tr("extras.there_dead_silent_keys"), default=None)
+        if keycaps_ok is None:
+            add("Extras", tr("extras.keycaps_complete"), "SKIP", tr("extras.visual_check_skipped"))
+        elif keycaps_ok:
             add("Extras", tr("extras.keycaps_complete"), "PASS", tr("extras.missing_keycaps"))
         else:
             add("Extras", tr("extras.keycaps_complete"), "WARN", tr("extras.missing_damaged_keycaps"))
-        if ask(tr("extras.microphone_grill_look_intact"), "y"):
+        grille_ok = ask(tr("extras.microphone_grill_look_intact"), default=None)
+        if grille_ok is None:
+            add("Extras", tr("extras.mic_grill"), "SKIP", tr("extras.visual_check_skipped"))
+        elif grille_ok:
             add("Extras", tr("extras.mic_grill"), "PASS", tr("extras.mic_grill_intact"))
         else:
             add("Extras", tr("extras.mic_grill"), "WARN", tr("extras.mic_grill_damaged_blocked"))
