@@ -1687,7 +1687,18 @@ def sec_camera():
         if formats:
             add("Camera", tr("camera.supported_formats"), "PASS",
                 tr("camera.max", v0=', '.join(sorted(set(formats))), v1=max(resos, key=lambda r: int(r.split('x')[0])) if resos else '?'))
-        # Try an actual capture
+        if not any(fmt in formats for fmt in ("MJPG", "YUYV")):
+            add("Camera", tr("camera.frame_capture"), "WARN", tr("camera.could_stream_frame_bundled"))
+            return
+        ready = False
+        if not AUTO:
+            try:
+                ready = input(c(f"  {tr('camera.capture_when_ready')} ", C_YEL)) == ""
+            except (EOFError, KeyboardInterrupt):
+                print()
+        if not ready:
+            add("Camera", tr("camera.frame_capture"), "SKIP", tr("camera.capture_skipped"))
+            return
         note(tr("camera.capturing_frame"))
         raw = os.path.join(SCRATCH, "cam.raw")
         image, capture_error = None, ""
@@ -1718,15 +1729,14 @@ def sec_camera():
             ARTIFACTS.append(image)
             add("Camera", tr("camera.frame_capture"), "PASS",
                 tr("camera.captured_kb_x_image", v0=len(data) // 1024, v1=prev_w, v2=prev_h))
-            if not AUTO and has("xdg-open"):
+            if has("xdg-open"):
                 if ask(tr("camera.look_captured_image_screen"), "y"):
                     run(["xdg-open", image], timeout=60)
-            if not AUTO:
-                if ask(tr("camera.was_image_clear_black")):
-                    add("Camera", tr("camera.image_quality"), "PASS", tr("camera.visible_clear_image"))
-                else:
-                    add("Camera", tr("camera.image_quality"), "WARN",
-                        tr("camera.black_garbled_image_lens"))
+            if ask(tr("camera.was_image_clear_black")):
+                add("Camera", tr("camera.image_quality"), "PASS", tr("camera.visible_clear_image"))
+            else:
+                add("Camera", tr("camera.image_quality"), "WARN",
+                    tr("camera.black_garbled_image_lens"))
         else:
             add("Camera", tr("camera.frame_capture"), "WARN",
                 "\n".join(filter(None, (tr("camera.could_stream_frame_bundled"), capture_error.strip()))))

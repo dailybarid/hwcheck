@@ -80,6 +80,8 @@ MESSAGES = {
 
     # ---- camera --------------------------------------------------------
     "camera.black_garbled_image_lens": "Qualité de l’image non vérifiée. Vérifiez l’objectif et réessayez dans une application de caméra.",
+    "camera.capture_skipped": "Aucune image de la webcam capturée ni enregistrée.",
+    "camera.capture_when_ready": "Sortez du champ de la webcam. Appuyez sur Entrée pour capturer une image pour le rapport, ou saisissez s puis Entrée pour passer.",
     "camera.captured_kb_x_image": "Image capturée : {v0} KB en {v1}x{v2} (enregistrée dans le rapport)",
     "camera.capturing_frame": "Capture d'une image...",
     "camera.could_stream_frame_bundled": "Impossible de capturer une image avec les outils fournis - testez avec l'application Cheese / guvcview dans la session live",

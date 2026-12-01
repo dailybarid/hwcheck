@@ -81,6 +81,8 @@ MESSAGES = {
 
     # ---- camera --------------------------------------------------------
     "camera.black_garbled_image_lens": "لم تُتحقق جودة الصورة. افحص العدسة وأعد الاختبار في تطبيق كاميرا.",
+    "camera.capture_skipped": "لم تُلتقط أو تُحفظ أي صورة من الكاميرا.",
+    "camera.capture_when_ready": "اخرج من مجال رؤية الكاميرا. اضغط Enter لالتقاط صورة للتقرير، أو اكتب s ثم اضغط Enter للتخطي.",
     "camera.captured_kb_x_image": "تم التقاط {v0} KB بدقة {v1}x{v2} (حُفظت الصورة في التقرير)",
     "camera.capturing_frame": "جارٍ التقاط إطار...",
     "camera.could_stream_frame_bundled": "تعذّر بث إطار بالأدوات المضمّنة - اختبر الكاميرا بتطبيق Cheese / guvcview في الجلسة الحيّة",

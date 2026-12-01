@@ -81,6 +81,8 @@ MESSAGES = {
 
     # ---- camera --------------------------------------------------------
     "camera.black_garbled_image_lens": "Image quality unverified. Check the lens and retest in a camera app.",
+    "camera.capture_skipped": "No webcam image captured or saved.",
+    "camera.capture_when_ready": "Step out of the webcam view. Press Enter to capture a frame for the report, or type s and press Enter to skip.",
     "camera.captured_kb_x_image": "Captured {v0} KB at {v1}x{v2} (image saved to the report)",
     "camera.capturing_frame": "Capturing a frame...",
     "camera.could_stream_frame_bundled": "Could not stream a frame with the bundled tools - test with the Cheese / guvcview app in the live session instead",
