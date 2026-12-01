@@ -26,6 +26,8 @@ import re
 import json
 import time
 import zlib
+import math
+import wave
 import glob
 import struct
 import shutil
@@ -1224,6 +1226,24 @@ def sec_display():
 # SECTION 7 - Audio
 # ============================================================================
 
+def write_headphone_test_tone(path, seconds):
+    """Write simultaneous stereo tones with a short fade at either end."""
+    rate = 48000
+    frames = round(seconds * rate)
+    fade_frames = rate // 100
+    left_step = math.tau * 440 / rate
+    right_step = math.tau * 550 / rate
+    samples = bytearray(frames * 4)
+    for frame in range(frames):
+        gain = 6500 * min(1.0, frame / fade_frames, (frames - 1 - frame) / fade_frames)
+        left = round(gain * math.sin(frame * left_step))
+        right = round(gain * math.sin(frame * right_step))
+        struct.pack_into("<hh", samples, frame * 4, left, right)
+    with wave.open(path, "wb") as stream:
+        stream.setparams((2, 2, rate, frames, "NONE", "not compressed"))
+        stream.writeframes(samples)
+
+
 def sec_audio():
     title(tr("audio.audio_speakers_microphone_headphone"))
 
@@ -1323,21 +1343,26 @@ def sec_audio():
     else:
         add("Audio", tr("audio.microphone"), "SKIP", tr("audio.run"))
 
-    # Headphone jack detection (hardware jack sense)
+    # Headphone jack playback and connection stability.
     print()
-    if not has("speaker-test") or not ask(tr("audio.test_headphones")):
+    if not has("aplay") or not ask(tr("audio.test_headphones")):
         add("Audio", tr("audio.headphone_jack"), "SKIP", tr("audio.run"))
         return
-    pause(tr("audio.plug_headphones_then_press"))
-    rc, out = run(tone, timeout=90)
+    seconds = 12
+    pause(tr("audio.plug_headphones_then_press", v0=seconds))
+    wav = os.path.join(SCRATCH, "headphone-test.wav")
+    write_headphone_test_tone(wav, seconds)
+    rc, out = run(["aplay", "-q", wav], timeout=seconds + 15)
     if rc != 0:
         add("Audio", tr("audio.headphone_jack"), "WARN",
             tr("audio.playback_unverified", v0=out.strip()))
-    elif ask(tr("audio.headphones_produce_sound_nothing")):
-        add("Audio", tr("audio.headphone_jack"), "PASS", tr("audio.audio_routed_jack"))
-    else:
+    elif ask(tr("audio.headphones_cut_out")):
+        add("Audio", tr("audio.headphone_jack"), "WARN", tr("audio.headphone_connection_unstable"))
+    elif not ask(tr("audio.headphones_produce_sound_nothing")):
         add("Audio", tr("audio.headphone_jack"), "WARN",
             tr("audio.sound_jack_reposition_plug"))
+    else:
+        add("Audio", tr("audio.headphone_jack"), "PASS", tr("audio.audio_routed_jack"))
 
 
 # ============================================================================
