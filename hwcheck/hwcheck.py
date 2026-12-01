@@ -809,40 +809,40 @@ def sec_storage():
                                  health + info_out)
             verdict = passfail.group(1) if passfail else None
 
-            # Key attributes
+            # ATA rows have nine columns before RAW_VALUE. WHEN_FAILED is
+            # often '-', so keep it separate from the raw counter.
+            attribute_names = {
+                "Media_Wearout_Indicator": "Media_Wearout",
+                "Percentage_Used": "Percent_Used",
+                "Wear_Leveling_Count": "Wear_Leveling",
+                "UDMA_CRC_Error_Count": "UDMA_CRC",
+                "Temperature_Celsius": "Temperature",
+            }
             metrics = {}
             for line in attrs.splitlines():
-                m = re.match(r"\s*\d+\s+(\S+)\s+0x\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\S+)", line)
-                if m:
-                    metrics[m.group(1)] = m.group(2)
-            for key, pat in (("Power_On_Hours", r"Power_On_Hours\s+0x\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)"),
-                             ("Reallocated_Sector_Ct", r"Reallocated_Sector_Ct\s+0x\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)"),
-                             ("Current_Pending_Sector", r"Current_Pending_Sector\s+0x\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)"),
-                             ("Offline_Uncorrectable", r"Offline_Uncorrectable\s+0x\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)"),
-                             ("Percent_Used", r"Percentage_Used\s+0x\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)"),
-                             ("Media_Wearout", r"Media_Wearout_Indicator\s+0x\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)"),
-                             ("Wear_Leveling", r"Wear_Leveling_Count\s+0x\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)"),
-                             ("UDMA_CRC", r"UDMA_CRC_Error_Count\s+0x\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)"),
-                             ("Temperature", r"Temperature_Celsius\s+0x\S+\s+\d+\s+\d+\s+\d+\s+\S+\s+\S+\s+(\d+)")):
-                m = re.search(pat, attrs)
-                if m:
-                    metrics[key] = m.group(1)
+                columns = line.split(maxsplit=9)
+                if len(columns) != 10 or not columns[0].isdigit() or not columns[2].startswith("0x"):
+                    continue
+                raw = re.match(r"([0-9]+)(?:\s|$)", columns[9])
+                if raw:
+                    name = columns[1]
+                    metrics[attribute_names.get(name, name)] = int(raw[1])
 
             # NVMe style fields live elsewhere
             m = re.search(r"Percentage Used:\s+(\d+)%", dat)
             if m and "Percent_Used" not in metrics:
-                metrics["Percent_Used"] = m.group(1)
-            m = re.search(r"Power On Hours:\s+([\d,]+)", dat)
+                metrics["Percent_Used"] = int(m.group(1))
+            m = re.search(r"Power On Hours:\s+([0-9][0-9,]*)", dat)
             if m and "Power_On_Hours" not in metrics:
-                metrics["Power_On_Hours"] = m.group(1).replace(",", "")
+                metrics["Power_On_Hours"] = int(m.group(1).replace(",", ""))
             m = re.search(r"Data Units Written:\s+([\d,]+)", dat)
             if m:
                 metrics["Host_Writes"] = m.group(1).replace(",", "")
             m = re.search(r"Available Spare:\s+(\d+)%", dat)
             if m:
-                metrics["Spare"] = m.group(1)
+                metrics["Spare"] = int(m.group(1))
             m = re.search(r"Critical Warning:\s+0x([0-9a-fA-F]+)", dat)
-            if m and m.group(1) != "00":
+            if m and int(m.group(1), 16) != 0:
                 metrics["Critical_Warning"] = m.group(1)
             m = re.search(r"Rotation Rate:\s+(Solid State Memory|(\d+) rpm)", dat)
             if m:
@@ -867,12 +867,12 @@ def sec_storage():
 
             healthy = verdict.upper().startswith("PASSED") or verdict.upper() == "OK"
 
-            realloc = int(metrics.get("Reallocated_Sector_Ct", 0) or 0)
-            pending = int(metrics.get("Current_Pending_Sector", 0) or 0)
-            uncorr = int(metrics.get("Offline_Uncorrectable", 0) or 0)
-            crc = int(metrics.get("UDMA_CRC", 0) or 0)
-            hours = int(metrics.get("Power_On_Hours", 0) or 0)
-            used = int(metrics.get("Percent_Used", 0) or 0)
+            realloc = metrics.get("Reallocated_Sector_Ct", 0)
+            pending = metrics.get("Current_Pending_Sector", 0)
+            uncorr = metrics.get("Offline_Uncorrectable", 0)
+            crc = metrics.get("UDMA_CRC", 0)
+            hours = metrics.get("Power_On_Hours", 0)
+            used = metrics.get("Percent_Used", 0)
 
             bad = []
             if not healthy:
@@ -895,7 +895,7 @@ def sec_storage():
                 warn.append(tr("storage.ssd_wear_nearing_end", v0=used))
             if hours > 25000:
                 warn.append(tr("storage.h_power_years_check", v0=hours, v1=f"{hours/8760:.1f}"))
-            if metrics.get("Spare") and int(metrics["Spare"]) < 20:
+            if "Spare" in metrics and metrics["Spare"] < 20:
                 warn.append(tr("storage.spare_blocks_failing_ssd", v0=metrics['Spare']))
 
             summary = f"{detail}"
@@ -908,7 +908,7 @@ def sec_storage():
                     "; ".join(warn) + f"\n{summary}")
             else:
                 add("Storage", tr("storage.health", v0=label), "PASS",
-                    tr("storage.smart_h_bad_sectors", v0=verdict, v1=hours, v2=summary))
+                    tr("storage.smart_overall_result", v0=verdict, v1=summary))
 
         # Filesystem-level read check (catches errors SMART misses)
         print()
@@ -928,7 +928,7 @@ def sec_storage():
                 if m and m.group(2) == "MB" and float(m.group(1)) < 60:
                     status = "FAIL"
                 add("Storage", tr("storage.sequential_read_speed", v0=p), status,
-                    tr("storage.two_lines", v0=spd, v1=first_line(out.splitlines()[-1:]) if out else ''))
+                    tr("storage.two_lines", v0=spd, v1=out.strip().rpartition("\n")[2]))
                 # Check dmesg for I/O errors during the read
                 rc, dout = run(["dmesg", "--level=err,warn"], timeout=20)
                 ioerr = [l for l in dout.splitlines()

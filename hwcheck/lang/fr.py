@@ -411,7 +411,7 @@ MESSAGES = {
     "storage.run_disk_read_speed": "Lancer une analyse vitesse de lecture + intégrité du disque (~1-3 min) ? [o/N]",
     "storage.sequential_read_speed": "Vitesse de lecture séquentielle ({v0})",
     "storage.smart": "SMART {v0}",
-    "storage.smart_h_bad_sectors": "SMART {v0}, {v1} h allumé, aucun secteur défectueux\n{v2}",
+    "storage.smart_overall_result": "Résultat SMART global : {v0}\n{v1}",
     "storage.smart_health": "Santé SMART = {v0}",
     "storage.smart_supported_blocked_by": "SMART non pris en charge / bloqué par le BIOS - impossible de vérifier l'état du disque. Demandez au vendeur d'activer SMART ou négociez le prix en conséquence.",
     "storage.smart_tooling": "Outils SMART",

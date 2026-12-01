@@ -412,7 +412,7 @@ MESSAGES = {
     "storage.run_disk_read_speed": "هل تريد تشغيل فحص سرعة القراءة وسلامة القرص (~1-3 دقيقة)؟ [y/N]",
     "storage.sequential_read_speed": "سرعة القراءة التسلسلية ({v0})",
     "storage.smart": "{v0} SMART",
-    "storage.smart_h_bad_sectors": "SMART {v0}، {v1} ساعة تشغيل، لا قطاعات تالفة\n{v2}",
+    "storage.smart_overall_result": "نتيجة SMART العامة: {v0}\n{v1}",
     "storage.smart_health": "حالة SMART = {v0}",
     "storage.smart_supported_blocked_by": "SMART غير مدعوم أو محجوب من BIOS - لا يمكن التحقق من سلامة القرص. اطلب من البائع تفعيل SMART أو خفّض السعر مقابل ذلك.",
     "storage.smart_tooling": "أدوات SMART",

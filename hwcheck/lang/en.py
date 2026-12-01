@@ -412,7 +412,7 @@ MESSAGES = {
     "storage.run_disk_read_speed": "Run a disk read-speed + integrity scan (~1-3 min)? [y/N]",
     "storage.sequential_read_speed": "Sequential read speed ({v0})",
     "storage.smart": "{v0} SMART",
-    "storage.smart_h_bad_sectors": "SMART {v0}, {v1}h on, no bad sectors\n{v2}",
+    "storage.smart_overall_result": "SMART overall result: {v0}\n{v1}",
     "storage.smart_health": "SMART health = {v0}",
     "storage.smart_supported_blocked_by": "SMART not supported / blocked by BIOS - cannot verify disk health. Ask the seller to enable SMART or discount accordingly.",
     "storage.smart_tooling": "SMART tooling",
