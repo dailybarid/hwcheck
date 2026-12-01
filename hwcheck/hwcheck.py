@@ -1253,7 +1253,7 @@ def sec_audio():
         return
 
     print()
-    tone = ["speaker-test", "-t", "sine", "-f", "440", "-l", "1", "-c", "2"]
+    tone = ["speaker-test", "-t", "sine", "-l", "1", "-c", "2", "-f", "440"]
     if has("speaker-test") and ask(tr("audio.play_test_tone_through"), "y"):
         note(tr("audio.listen_clean_tone_both"))
         rc, out = run(tone, timeout=90)
@@ -1273,21 +1273,30 @@ def sec_audio():
     else:
         add("Audio", tr("audio.speaker_output_test"), "SKIP", tr("audio.run"))
 
-    # Bass/loudness check (blown drivers often only rattle at volume)
-    if not AUTO and ask(tr("audio.play_bass_tone_full")):
-        run(["bash", "-c",
-             "for f in 60 80 120; do speaker-test -t sine -f $f -l 1 -c 2 >/dev/null 2>&1; done"],
-            timeout=90, stdin_null=False)
-        if ask(tr("audio.rattling_buzzing_high_volume")):
-            add("Audio", tr("audio.speaker_high_volume"), "FAIL",
-                tr("audio.rattle_buzz_blown_loose"))
+    # Use tones small laptop speakers can reproduce, at the volume the
+    # user selects in the mixer. Check audibility before scoring distortion.
+    if has("speaker-test") and ask(tr("audio.play_lower_tones")):
+        note(tr("audio.listen_lower_tones"))
+        for frequency in (200, 320):
+            rc, out = run(tone[:-1] + [str(frequency)], timeout=30)
+            if rc != 0:
+                break
+        if rc != 0:
+            add("Audio", tr("audio.speaker_high_volume"), "WARN",
+                tr("audio.playback_unverified", v0=out.strip()))
+        elif not ask(tr("audio.hear_lower_tones")):
+            add("Audio", tr("audio.speaker_high_volume"), "WARN",
+                tr("audio.lower_tones_unverified"))
         else:
-            add("Audio", tr("audio.speaker_high_volume"), "PASS", tr("audio.clean_high_volume"))
-        if ask(tr("audio.left_right_volume_roughly"), "y"):
-            add("Audio", tr("audio.channel_balance"), "PASS", tr("audio.balanced"))
-        else:
-            add("Audio", tr("audio.channel_balance"), "WARN",
-                tr("audio.uneven_channels_one_driver"))
+            if ask(tr("audio.rattling_buzzing_high_volume")):
+                add("Audio", tr("audio.speaker_high_volume"), "WARN",
+                    tr("audio.rattle_during_lower_tones"))
+            else:
+                add("Audio", tr("audio.speaker_high_volume"), "PASS", tr("audio.clean_high_volume"))
+            if ask(tr("audio.left_right_volume_roughly")):
+                add("Audio", tr("audio.channel_balance"), "PASS", tr("audio.balanced"))
+            else:
+                add("Audio", tr("audio.channel_balance"), "WARN", tr("audio.uneven_channels_one_driver"))
 
     # Microphone
     print()
@@ -1843,27 +1852,32 @@ def sec_usb():
             import select
             end = time.monotonic() + 60
             pending = b""
+            input_fd = sys.stdin.fileno() if sys.stdin.isatty() else None
+            sources = [proc.stdout]
+            if input_fd is not None:
+                sources.append(input_fd)
             try:
                 with capture_terminal():
                     while time.monotonic() < end:
-                        readable, _, _ = select.select([proc.stdout], [], [], 0.5)
-                        if not readable:
-                            continue
-                        chunk = os.read(proc.stdout.fileno(), 4096)
-                        if not chunk:
+                        readable, _, _ = select.select(sources, [], [], 0.5)
+                        if proc.stdout in readable:
+                            chunk = os.read(proc.stdout.fileno(), 4096)
+                            if not chunk:
+                                break
+                            *lines, pending = (pending + chunk).split(b"\n")
+                            for data in lines:
+                                line = data.decode(errors="replace").strip()
+                                match = re.match(r"^UDEV\s*\[.*?\]\s+(add|remove)\s", line)
+                                if not match:
+                                    continue
+                                if match[1] == "add":
+                                    adds += 1
+                                    print(c(tr("usb.connected", v0=line[:100]), C_GRN), flush=True)
+                                else:
+                                    removals += 1
+                                    print(c(tr("usb.removed", v0=line[:100]), C_YEL), flush=True)
+                        if input_fd in readable and os.read(input_fd, 4096) in (b"\n", b""):
                             break
-                        *lines, pending = (pending + chunk).split(b"\n")
-                        for data in lines:
-                            line = data.decode(errors="replace").strip()
-                            match = re.match(r"^UDEV\s*\[.*?\]\s+(add|remove)\s", line)
-                            if not match:
-                                continue
-                            if match[1] == "add":
-                                adds += 1
-                                print(c(tr("usb.connected", v0=line[:100]), C_GRN), flush=True)
-                            else:
-                                removals += 1
-                                print(c(tr("usb.removed", v0=line[:100]), C_YEL), flush=True)
             except KeyboardInterrupt:
                 pass
             finally:
