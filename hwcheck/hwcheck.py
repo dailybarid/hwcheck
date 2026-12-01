@@ -916,35 +916,41 @@ def sec_storage():
                 add("Storage", tr("storage.health", v0=label), "PASS",
                     tr("storage.smart_overall_result", v0=verdict, v1=summary))
 
-        # Filesystem-level read check (catches errors SMART misses)
+        # A short read-only sample measures throughput and can reveal I/O errors.
         print()
         if not AUTO and ask(tr("storage.run_disk_read_speed")):
             targets = []
             for d in disks:
                 for part in glob.glob(f"/dev/{d['name']}[0-9]*"):
-                    targets.append(part)
+                    targets.append((part, d['name']))
             if targets:
-                p = targets[0]
+                p, disk_name = targets[0]
                 note(tr("storage.timing_mb_sequential_read", v0=p))
-                rc, out = run(["dd", f"if={p}", "of=/dev/null", "bs=1M", "count=512",
-                               "iflag=direct"], timeout=300)
-                m = re.search(r"([\d.]+) (GB|MB)/s", out)
-                spd = " ".join(m.groups()) + "/s" if m else "n/a"
-                status = "PASS" if m and float(m.group(1)) > (30 if m.group(2) == "MB" else 0.3) else "WARN"
-                if m and m.group(2) == "MB" and float(m.group(1)) < 60:
-                    status = "FAIL"
-                add("Storage", tr("storage.sequential_read_speed", v0=p), status,
-                    tr("storage.two_lines", v0=spd, v1=out.strip().rpartition("\n")[2]))
-                # Check dmesg for I/O errors during the read
-                rc, dout = run(["dmesg", "--level=err,warn"], timeout=20)
-                ioerr = [l for l in dout.splitlines()
-                         if re.search(r"I/O error|ata\d|nvme.*error|SMART error", l, re.I)]
+                before_rc, before = run(["dmesg", "--level=err,warn"], timeout=20)
+                rc, out = run(["env", "LC_ALL=C", "dd", f"if={p}", "of=/dev/null",
+                               "bs=1M", "count=512", "iflag=direct"], timeout=300)
+                summary = out.strip().rpartition("\n")[2]
+                if rc == 0:
+                    add("Storage", tr("storage.sequential_read_speed", v0=p), "INFO", summary)
+
+                after_rc, after = run(["dmesg", "--level=err,warn"], timeout=20)
+                seen = set(before.splitlines())
+                names = rf"\b(?:{re.escape(disk_name)}|{re.escape(os.path.basename(p))})\b"
+                ioerr = [line for line in after.splitlines() if line not in seen
+                         and re.search(r"I/O error", line, re.I) and re.search(names, line)]
+                if before_rc != 0 or after_rc != 0:
+                    ioerr = []
+                if rc != 0 and "Input/output error" in out:
+                    ioerr.insert(0, next(line for line in out.splitlines() if "Input/output error" in line))
                 if ioerr:
                     add("Storage", tr("storage.i_o_errors_during"), "FAIL",
                         "\n".join(ioerr[:8]))
+                elif rc != 0:
+                    add("Storage", tr("storage.i_o_errors_during"), "WARN",
+                        tr("storage.read_sample_incomplete", v0=out.strip()))
                 else:
                     add("Storage", tr("storage.i_o_errors_during"), "PASS",
-                        tr("storage.kernel_i_o_errors"))
+                        tr("storage.read_sample_completed"))
             else:
                 add("Storage", tr("storage.disk_read_test"), "SKIP", tr("storage.partitions_read"))
         else:
